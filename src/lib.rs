@@ -72,11 +72,21 @@ pub struct Config {
     /// Game log file (or its folder). Blank = auto-detect `Saved/Logs/DuneSandbox.log`.
     #[serde(default)]
     pub log_path: Option<PathBuf>,
+    /// Screenshots on/off. Absent = on. When off, nothing screenshot-related is captured, stored or shown.
+    #[serde(default)]
+    pub screenshots: Option<bool>,
     // Tables go last (TOML wants plain values before tables).
     #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
     pub window: Option<WindowState>,
+}
+
+impl Config {
+    /// Whether the screenshot feature is on (the default).
+    pub fn screenshots_enabled(&self) -> bool {
+        self.screenshots.unwrap_or(true)
+    }
 }
 
 const CONFIG_FILE: &str = "settings.toml";
@@ -1065,6 +1075,7 @@ pub fn take_snapshot(vault: &Path, name: &str, live: &Path, cfg: &Config, note: 
             CharInfo::default()
         }
     };
+    let shot = if cfg.screenshots_enabled() { shot } else { Shot::None };
     let screenshot = match shot {
         Shot::None => None,
         Shot::File(f) => match attach_shot(&snap, &f) {
@@ -1218,11 +1229,13 @@ pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-pub fn gallery(vault: &Path) -> Res<PathBuf> {
+/// HTML gallery of the snapshots; `with_shots = false` leaves the screenshots (and their placeholders) out.
+pub fn gallery(vault: &Path, with_shots: bool) -> Res<PathBuf> {
     let mut cards = String::new();
     for m in all_meta(vault) {
         let (n, l) = fmt_char(&m.character);
         let img = match &m.screenshot {
+            _ if !with_shots => String::new(),
             Some(s) => format!("<img src=\"{}/{}\" loading=\"lazy\">", esc(&m.name), esc(s)),
             None => "<div class=\"noshot\">no screenshot</div>".into(),
         };

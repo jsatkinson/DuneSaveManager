@@ -323,8 +323,9 @@ impl App {
             Ok(v) => {
                 self.metas = all_meta(&v);
                 self.thumbs.clear();
+                let shots_on = self.cfg.screenshots_enabled();
                 for m in &self.metas {
-                    if let Some(shot) = &m.screenshot {
+                    if let Some(shot) = m.screenshot.as_ref().filter(|_| shots_on) {
                         if let Some(t) = ensure_thumb(&v.join(&m.name), shot) {
                             self.thumbs.insert(m.name.clone(), t);
                         }
@@ -393,7 +394,8 @@ impl App {
         };
         let (cfg, vault) = (self.cfg.clone(), self.vault.clone());
         let note = Some(self.new_note.trim().to_string()).filter(|s| !s.is_empty());
-        let (mode, max_age, shot_file) = (self.shot_mode, self.max_age, PathBuf::from(self.shot_file.trim()));
+        let mode = if self.cfg.screenshots_enabled() { self.shot_mode } else { ShotMode::Off };
+        let (max_age, shot_file) = (self.max_age, PathBuf::from(self.shot_file.trim()));
         let (tx, rx) = mpsc::channel::<Msg>();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
@@ -442,7 +444,7 @@ impl App {
         self.job = None;
         match r {
             Ok(m) => {
-                let msg = if m.screenshot.is_some() || self.shot_mode == ShotMode::Off {
+                let msg = if m.screenshot.is_some() || self.shot_mode == ShotMode::Off || !self.cfg.screenshots_enabled() {
                     format!("Saved '{}'.", m.name)
                 } else {
                     match warn {
@@ -571,6 +573,7 @@ impl eframe::App for App {
         self.apply_theme(ctx, frame.info().system_theme);
         let pal = Palette::for_visuals(&ctx.style().visuals);
         let running = self.running.load(Ordering::Relaxed);
+        let shots_on = self.cfg.screenshots_enabled();
         self.poll_job();
         self.track_window(ctx);
 
@@ -669,25 +672,27 @@ impl eframe::App for App {
                             .desired_width(f32::INFINITY),
                     );
                 });
-                ui.add_space(4.0);
-                ui.label("Screenshot");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.shot_mode, ShotMode::Auto, "Auto");
-                    ui.selectable_value(&mut self.shot_mode, ShotMode::File, "Pick file");
-                    ui.selectable_value(&mut self.shot_mode, ShotMode::Off, "None");
-                });
-                match self.shot_mode {
-                    ShotMode::Auto => {
-                        ui.horizontal(|ui| {
-                            ui.label("newer than");
-                            ui.add(egui::DragValue::new(&mut self.max_age).clamp_range(1..=720).suffix(" h"));
-                        });
-                        ui.weak("Captures the game window now; otherwise uses your newest Steam (F12) screenshot.");
+                if shots_on {
+                    ui.add_space(4.0);
+                    ui.label("Screenshot");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.shot_mode, ShotMode::Auto, "Auto");
+                        ui.selectable_value(&mut self.shot_mode, ShotMode::File, "Pick file");
+                        ui.selectable_value(&mut self.shot_mode, ShotMode::Off, "None");
+                    });
+                    match self.shot_mode {
+                        ShotMode::Auto => {
+                            ui.horizontal(|ui| {
+                                ui.label("newer than");
+                                ui.add(egui::DragValue::new(&mut self.max_age).clamp_range(1..=720).suffix(" h"));
+                            });
+                            ui.weak("Captures the game window now; otherwise uses your newest Steam (F12) screenshot.");
+                        }
+                        ShotMode::File => {
+                            ui.add(egui::TextEdit::singleline(&mut self.shot_file).hint_text("path to image").desired_width(f32::INFINITY));
+                        }
+                        ShotMode::Off => {}
                     }
-                    ShotMode::File => {
-                        ui.add(egui::TextEdit::singleline(&mut self.shot_file).hint_text("path to image").desired_width(f32::INFINITY));
-                    }
-                    ShotMode::Off => {}
                 }
                 ui.add_space(8.0);
                 let ok = self.live.is_ok() && self.job.is_none();
@@ -789,6 +794,7 @@ impl eframe::App for App {
                                 ui.set_width(THUMB.x);
                                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                                 match &m.screenshot {
+                                    _ if !shots_on => {}
                                     Some(s) => {
                                         let shown = self.thumbs.get(&m.name).cloned().unwrap_or_else(|| self.vault.join(&m.name).join(s));
                                         ui.add(egui::Image::new(img_uri(&shown)).fit_to_exact_size(THUMB).rounding(4.0));
@@ -814,7 +820,7 @@ impl eframe::App for App {
                                     if ui.add_enabled(!running, load_btn).on_disabled_hover_text("Close the game first").clicked() {
                                         load = Some(m.name.clone());
                                     }
-                                    if ui.button("Screenshot").clicked() {
+                                    if shots_on && ui.button("Screenshot").clicked() {
                                         attach = Some(m.name.clone());
                                     }
                                     if pen_button(ui).on_hover_text("Rename").clicked() {
@@ -850,6 +856,9 @@ impl eframe::App for App {
         }
         if let Some(n) = attach {
             self.attach_for = Some((n, String::new()));
+        }
+        if !shots_on {
+            self.attach_for = None;
         }
         if let Some(n) = rename {
             self.rename_for = Some(RenameDlg { old: n.clone(), new: n, err: None, focus: true });
@@ -993,6 +1002,7 @@ impl eframe::App for App {
             let cands = self.cands.clone();
             let log_found = self.log_found.clone();
             let mut new_theme = self.theme;
+            let mut new_shots = shots_on;
             egui::Window::new("Settings").open(&mut open).default_width(560.0).vscroll(true).show(ctx, |ui| {
                 ui.label(RichText::new("Theme").strong());
                 ui.horizontal(|ui| {
@@ -1000,6 +1010,9 @@ impl eframe::App for App {
                     ui.selectable_value(&mut new_theme, ThemePref::Dark, "Dark");
                     ui.selectable_value(&mut new_theme, ThemePref::Light, "Light");
                 });
+                ui.add_space(8.0);
+                ui.checkbox(&mut new_shots, RichText::new("Enable screenshots").strong());
+                ui.weak("When off, snapshots are saved without a screenshot and everything screenshot-related is hidden.");
                 ui.add_space(8.0);
                 ui.label(RichText::new("Save location (default: Steam)").strong());
                 ui.label("The <steamid> folder containing game.db, or its FLS_retail parent. Leave blank to auto-detect.");
@@ -1036,17 +1049,19 @@ impl eframe::App for App {
                     Some(p) => ui.weak(format!("Using: {}", p.display())),
                     None => ui.weak("No log found yet (the game must have been started once)."),
                 };
-                ui.add_space(8.0);
-                ui.label(RichText::new("Extra screenshot folders").strong());
-                for d in self.cfg.screenshot_dirs.clone() {
-                    ui.horizontal(|ui| {
-                        ui.label(d.display().to_string());
-                        if ui.small_button("remove").clicked() {
-                            self.cfg.screenshot_dirs.retain(|x| x != &d);
-                        }
-                    });
+                if shots_on {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Extra screenshot folders").strong());
+                    for d in self.cfg.screenshot_dirs.clone() {
+                        ui.horizontal(|ui| {
+                            ui.label(d.display().to_string());
+                            if ui.small_button("remove").clicked() {
+                                self.cfg.screenshot_dirs.retain(|x| x != &d);
+                            }
+                        });
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.shots_edit).hint_text("add a folder, then Apply").desired_width(f32::INFINITY));
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.shots_edit).hint_text("add a folder, then Apply").desired_width(f32::INFINITY));
                 ui.add_space(8.0);
                 ui.label(RichText::new("Character name / level overrides (advanced)").strong());
                 ui.weak("Only needed if the automatic lookup is wrong. Use Probe to see candidate columns.");
@@ -1084,6 +1099,15 @@ impl eframe::App for App {
 if new_theme != self.theme {
                 self.theme = new_theme;
                 save_theme_pref(new_theme);
+            }
+            if new_shots != shots_on {
+                // Like the theme, applies immediately (no Apply needed). refresh() builds or drops the thumbnails.
+                self.cfg.screenshots = Some(new_shots);
+                match update_config(|c| c.screenshots = Some(new_shots)) {
+                    Ok(()) => self.say(if new_shots { "Screenshots enabled." } else { "Screenshots disabled." }, false),
+                    Err(e) => self.say(e, true),
+                }
+                self.refresh();
             }
             if let Some(p) = pick_profile {
                 self.cfg.profile = Some(p);

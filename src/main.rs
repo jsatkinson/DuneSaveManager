@@ -96,6 +96,11 @@ enum ConfigCmd {
     Vault { path: PathBuf },
     /// Add an extra folder to search for screenshots
     Shots { path: PathBuf },
+    /// Turn the screenshot feature on or off (on/off, yes/no, true/false)
+    Screenshots {
+        #[arg(value_parser = clap::builder::BoolishValueParser::new(), action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
     /// SQL returning the character name (one text value). Empty string clears it
     NameSql { sql: String },
     /// SQL returning the character level (one integer value). Empty string clears it
@@ -146,6 +151,7 @@ fn run() -> Res<()> {
                     println!("vault       : {}", vault_dir(&cli, &cfg)?.display());
                     println!("saves root  : {}", cfg.saves_root.as_ref().map(|p| p.display().to_string()).unwrap_or("(auto-detect, Steam)".into()));
                     println!("profile     : {}", cfg.profile.clone().unwrap_or("(auto)".into()));
+                    println!("screenshots : {}", if cfg.screenshots_enabled() { "on" } else { "off" });
                     println!("name sql    : {}", cfg.name_sql.clone().unwrap_or("(heuristic)".into()));
                     println!("level sql   : {}", cfg.level_sql.clone().unwrap_or("(heuristic)".into()));
                     match resolve_live(&cli, &cfg) {
@@ -168,6 +174,7 @@ fn run() -> Res<()> {
                         cfg.screenshot_dirs.push(path.clone());
                     }
                 }
+                ConfigCmd::Screenshots { enabled } => cfg.screenshots = Some(*enabled),
                 ConfigCmd::NameSql { sql } => cfg.name_sql = Some(sql.clone()).filter(|s| !s.is_empty()),
                 ConfigCmd::LevelSql { sql } => cfg.level_sql = Some(sql.clone()).filter(|s| !s.is_empty()),
                 ConfigCmd::Reset => cfg = Config { ui: cfg.ui.clone(), window: cfg.window.clone(), ..Config::default() },
@@ -203,8 +210,12 @@ fn run() -> Res<()> {
             if name.starts_with("_auto-") {
                 bail!("'_auto-' is reserved for automatic backups");
             }
+            let shots_on = cfg.screenshots_enabled();
+            if !shots_on && screenshot.is_some() {
+                println!("Screenshots are turned off (config screenshots on); saving without one.");
+            }
             let mut tmp_shot: Option<std::path::PathBuf> = None;
-            let shot = if *no_screenshot {
+            let shot = if *no_screenshot || !shots_on {
                 Shot::None
             } else if let Some(f) = screenshot {
                 Shot::File(f.clone())
@@ -225,7 +236,7 @@ fn run() -> Res<()> {
             println!("Saved '{}'  [{} | level {} | {}]", m.name, n, l, mb(m.bytes));
             match &m.screenshot {
                 Some(s) => println!("Screenshot attached: {s}"),
-                None if !no_screenshot => println!("No recent screenshot found (take one in-game with F12, or use --screenshot <file>)."),
+                None if !no_screenshot && shots_on => println!("No recent screenshot found (take one in-game with F12, or use --screenshot <file>)."),
                 None => {}
             }
         }
@@ -235,10 +246,12 @@ fn run() -> Res<()> {
             if list.is_empty() {
                 println!("No snapshots yet. Create one with: save <name>");
             } else {
-                println!("{:<24} {:<22} {:>5}  {:<16} {:>9}  {}", "SNAPSHOT", "CHARACTER", "LVL", "SAVED", "SIZE", "SHOT");
+                let shots_on = cfg.screenshots_enabled();
+                println!("{:<24} {:<22} {:>5}  {:<16} {:>9}{}", "SNAPSHOT", "CHARACTER", "LVL", "SAVED", "SIZE", if shots_on { "  SHOT" } else { "" });
                 for m in list {
                     let (n, l) = fmt_char(&m.character);
-                    println!("{:<24} {:<22} {:>5}  {:<16} {:>9}  {}", m.name, n, l, m.created, mb(m.bytes), if m.screenshot.is_some() { "yes" } else { "-" });
+                    let shot = if !shots_on { "" } else if m.screenshot.is_some() { "  yes" } else { "  -" };
+                    println!("{:<24} {:<22} {:>5}  {:<16} {:>9}{}", m.name, n, l, m.created, mb(m.bytes), shot);
                 }
             }
         }
@@ -255,7 +268,7 @@ fn run() -> Res<()> {
             if let Some(nt) = &m.note {
                 println!("Note      : {nt}");
             }
-            if let Some(s) = &m.screenshot {
+            if let Some(s) = m.screenshot.as_ref().filter(|_| cfg.screenshots_enabled()) {
                 println!("Screenshot: {}", vault.join(&m.name).join(s).display());
             }
         }
@@ -290,6 +303,7 @@ fn run() -> Res<()> {
             rename_snapshot(&vault, name, new_name)?;
             println!("Renamed '{name}' to '{}'.", new_name.trim());
         }
+        Cmd::Shot { .. } if !cfg.screenshots_enabled() => bail!("Screenshots are turned off. Turn them on with: config screenshots on"),
         Cmd::Shot { name, file } => {
             let vault = vault_dir(&cli, &cfg)?;
             let mut m = read_meta(&vault, name)?;
@@ -299,7 +313,7 @@ fn run() -> Res<()> {
         }
         Cmd::Gallery { open } => {
             let vault = vault_dir(&cli, &cfg)?;
-            let p = gallery(&vault)?;
+            let p = gallery(&vault, cfg.screenshots_enabled())?;
             println!("Wrote {}", p.display());
             if *open {
                 open_path(&p);

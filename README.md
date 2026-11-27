@@ -14,7 +14,7 @@ Two programs are built from this project:
 * Right: a card per snapshot with screenshot thumbnail, character, level, date, size and note,
   with **Load**, **Screenshot**, **Rename** (pen icon) and **Delete** buttons. Load asks for confirmation and backs up your live save first.
 * **Settings**: save location (auto-detected Steam path offered as a button; paste any other path), Steam account
-  picker if several exist, vault folder, extra screenshot folders, and **Probe database** to inspect the save
+  picker if several exist, vault folder, extra screenshot folders, an **Enable screenshots** switch (on by default; turn it off to hide everything screenshot-related), and **Probe database** to inspect the save
   when name/level don't show up, plus SQL overrides for them.
 
 Solo mode gives you one save slot per Steam account. This tool snapshots the whole slot under a name
@@ -77,6 +77,8 @@ DuneSaveManagerCLI config show
 Per-run overrides: `--saves <path>` and `--vault <path>`.
 
 ## Screenshots
+
+The whole feature can be switched off with **Settings > Enable screenshots** or `DuneSaveManagerCLI config screenshots off` (on by default). While it is off nothing is captured or attached, and all screenshot options and thumbnails are hidden; screenshots already stored in the vault are kept.
 
 With the game running (Windows), *Automatic* captures the game window at the moment you press Save (borderless or
 windowed mode works best; a minimized window or exclusive fullscreen can't be captured). If that fails, or the game
