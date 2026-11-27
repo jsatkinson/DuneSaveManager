@@ -68,6 +68,8 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Rename a snapshot
+    Rename { name: String, new_name: String },
     /// Attach/replace a screenshot on an existing snapshot
     Shot { name: String, file: PathBuf },
     /// Generate an HTML gallery of snapshots (with screenshots)
@@ -282,6 +284,11 @@ fn run() -> Res<()> {
             }
             fs::remove_dir_all(vault.join(name))?;
             println!("Deleted.");
+        }
+        Cmd::Rename { name, new_name } => {
+            let vault = vault_dir(&cli, &cfg)?;
+            rename_snapshot(&vault, name, new_name)?;
+            println!("Renamed '{name}' to '{}'.", new_name.trim());
         }
         Cmd::Shot { name, file } => {
             let vault = vault_dir(&cli, &cfg)?;

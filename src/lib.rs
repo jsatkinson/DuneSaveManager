@@ -1161,6 +1161,37 @@ pub fn delete_snapshot(vault: &Path, name: &str) -> Res<()> {
     Ok(())
 }
 
+/// Rename a snapshot (its folder and the name stored in meta.json). Fails if the new name is invalid,
+/// reserved for automatic backups, or already taken.
+pub fn rename_snapshot(vault: &Path, old: &str, new: &str) -> Res<()> {
+    let new = new.trim();
+    let mut meta = read_meta(vault, old)?;
+    if new == old {
+        return Ok(());
+    }
+    if !valid_name(new) {
+        bail!("Name may only contain letters, digits, spaces, . _ -");
+    }
+    if new.starts_with("_auto-") {
+        bail!("'_auto-' is reserved for automatic backups");
+    }
+    // A name that differs only in case is the same folder on Windows; allow it as a plain case change.
+    let taken = |n: &str| subdirs(vault).iter().any(|d| d.file_name().and_then(|f| f.to_str()).map_or(false, |f| f == n));
+    if taken(new) || (!new.eq_ignore_ascii_case(old) && vault.join(new).exists()) {
+        bail!("Snapshot '{}' already exists", new);
+    }
+    fs::rename(vault.join(old), vault.join(new))?;
+    meta.name = new.to_string();
+    let written = serde_json::to_string_pretty(&meta)
+        .map_err(|e| e.to_string())
+        .and_then(|j| fs::write(vault.join(new).join("meta.json"), j).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        let _ = fs::rename(vault.join(new), vault.join(old));
+        bail!("Couldn't update the snapshot's metadata: {e}");
+    }
+    Ok(())
+}
+
 pub fn set_screenshot(vault: &Path, name: &str, file: &Path) -> Res<()> {
     let mut m = read_meta(vault, name)?;
     m.screenshot = Some(attach_shot(&vault.join(name), file)?);

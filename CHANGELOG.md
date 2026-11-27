@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Added
+- **Rename a snapshot.** Each card has a pen button next to Delete that opens a rename dialog. The command line tool has the same as `DuneSaveManagerCLI rename <name> <new-name>`.
+
 ## [1.0.2] - 2026-11-19
 
 ### Added

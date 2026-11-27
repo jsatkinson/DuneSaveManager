@@ -12,7 +12,7 @@ Two programs are built from this project:
 * Left: the character currently in your live save (name, level, where they were read from), the game-running
   indicator, and the *Save snapshot* form (name, note, screenshot: automatic / pick a file / none).
 * Right: a card per snapshot with screenshot thumbnail, character, level, date, size and note,
-  with **Load**, **Screenshot** and **Delete** buttons. Load asks for confirmation and backs up your live save first.
+  with **Load**, **Screenshot**, **Rename** (pen icon) and **Delete** buttons. Load asks for confirmation and backs up your live save first.
 * **Settings**: save location (auto-detected Steam path offered as a button; paste any other path), Steam account
   picker if several exist, vault folder, extra screenshot folders, and **Probe database** to inspect the save
   when name/level don't show up, plus SQL overrides for them.
@@ -48,6 +48,7 @@ DuneSaveManagerCLI status                      # who is in the live save right n
 DuneSaveManagerCLI save atreides-run -n "pre-Arrakeen"
 DuneSaveManagerCLI list
 DuneSaveManagerCLI load harkonnen              # live save is auto-backed-up first
+DuneSaveManagerCLI rename atreides-run arrakeen-pre
 DuneSaveManagerCLI gallery --open              # HTML page with screenshots
 ```
 

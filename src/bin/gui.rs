@@ -74,6 +74,22 @@ fn note_icon(ui: &mut egui::Ui) -> egui::Response {
     resp
 }
 
+/// Small pen glyph drawn with the painter (no emoji font needed), as a clickable button with the usual hover frame.
+fn pen_button(ui: &mut egui::Ui) -> egui::Response {
+    let size = Vec2::splat(ui.spacing().interact_size.y);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let vis = *ui.style().interact(&resp);
+    ui.painter().rect(rect, vis.rounding, vis.weak_bg_fill, vis.bg_stroke);
+    let r = rect.shrink(size.x * 0.27);
+    let (tip, end) = (egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.top()));
+    let at = |t: f32| tip + (end - tip) * t;
+    let color = vis.fg_stroke.color;
+    ui.painter().line_segment([at(0.3), end], egui::Stroke::new(3.0_f32, color)); // barrel
+    ui.painter().line_segment([tip, at(0.3)], egui::Stroke::new(1.2_f32, color)); // nib
+    ui.painter().line_segment([egui::pos2(r.left() - 1.0, r.bottom() + 1.5), egui::pos2(r.left() + r.width() * 0.45, r.bottom() + 1.5)], egui::Stroke::new(1.0_f32, color)); // ink line
+    resp
+}
+
 fn char_label(m: &Meta) -> String {
     m.character.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Unknown".into())
 }
@@ -160,6 +176,14 @@ enum Pending {
     DeleteAutos,
 }
 
+/// State of the "Rename snapshot" dialog.
+struct RenameDlg {
+    old: String,
+    new: String,
+    err: Option<String>,
+    focus: bool,
+}
+
 enum Msg {
     Status(String),
     Warn(String),
@@ -190,6 +214,7 @@ struct App {
     // dialogs
     pending: Option<Pending>,
     attach_for: Option<(String, String)>,
+    rename_for: Option<RenameDlg>,
     settings_open: bool,
     theme: ThemePref,
     /// (preference, dark?) last pushed to egui and the window's title bar.
@@ -243,6 +268,7 @@ impl App {
             show_auto: false,
             pending: None,
             attach_for: None,
+            rename_for: None,
             settings_open: false,
             theme,
             theme_applied: None,
@@ -696,6 +722,7 @@ impl eframe::App for App {
         let mut del: Option<String> = None;
         let mut del_autos = false;
         let mut attach: Option<String> = None;
+        let mut rename: Option<String> = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SNAPSHOTS").strong().color(pal.accent));
@@ -790,6 +817,9 @@ impl eframe::App for App {
                                     if ui.button("Screenshot").clicked() {
                                         attach = Some(m.name.clone());
                                     }
+                                    if pen_button(ui).on_hover_text("Rename").clicked() {
+                                        rename = Some(m.name.clone());
+                                    }
                                     if ui.button("Delete").clicked() {
                                         del = Some(m.name.clone());
                                     }
@@ -821,6 +851,9 @@ impl eframe::App for App {
         if let Some(n) = attach {
             self.attach_for = Some((n, String::new()));
         }
+        if let Some(n) = rename {
+            self.rename_for = Some(RenameDlg { old: n.clone(), new: n, err: None, focus: true });
+        }
 
         // ── confirm dialog
         let mut decision: Option<bool> = None;
@@ -849,6 +882,55 @@ impl eframe::App for App {
             Some(true) => self.do_pending(ctx),
             Some(false) => self.pending = None,
             None => {}
+        }
+
+        // ── rename dialog
+        let mut close_rename = false;
+        let mut apply_rename: Option<(String, String)> = None;
+        if let Some(dlg) = &mut self.rename_for {
+            egui::Window::new(format!("Rename '{}'", dlg.old)).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label("New name:");
+                let resp = ui.add(egui::TextEdit::singleline(&mut dlg.new).desired_width(320.0));
+                if dlg.focus {
+                    resp.request_focus();
+                    dlg.focus = false;
+                }
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let Some(e) = &dlg.err {
+                    ui.colored_label(pal.err, e);
+                }
+                ui.horizontal(|ui| {
+                    let changed = dlg.new.trim() != dlg.old && !dlg.new.trim().is_empty();
+                    if ui.add_enabled(changed, egui::Button::new("Rename")).clicked() || (enter && changed) {
+                        apply_rename = Some((dlg.old.clone(), dlg.new.trim().to_string()));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_rename = true;
+                    }
+                });
+            });
+        }
+        if let Some((old, new)) = apply_rename {
+            match rename_snapshot(&self.vault, &old, &new) {
+                Ok(()) => {
+                    // The folder (and so every image URI inside it) changed; drop the cached textures of the old one.
+                    if let Some(s) = self.metas.iter().find(|m| m.name == old).and_then(|m| m.screenshot.clone()) {
+                        ctx.forget_image(&img_uri(&self.vault.join(&old).join(s)));
+                    }
+                    ctx.forget_image(&img_uri(&self.vault.join(&old).join("thumb.jpg")));
+                    self.say(format!("Renamed '{old}' to '{new}'."), false);
+                    self.refresh();
+                    close_rename = true;
+                }
+                Err(e) => {
+                    if let Some(d) = &mut self.rename_for {
+                        d.err = Some(e.to_string());
+                    }
+                }
+            }
+        }
+        if close_rename {
+            self.rename_for = None;
         }
 
         // ── attach screenshot dialog
