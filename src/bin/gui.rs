@@ -867,6 +867,8 @@ impl eframe::App for App {
         // ── confirm dialog
         let mut decision: Option<bool> = None;
         if let Some(p) = &self.pending {
+            // Permanent deletions get a red "Yes" so they can't be confirmed on autopilot.
+            let destructive = matches!(p, Pending::Delete(_) | Pending::DeleteAutos);
             let text = match p {
                 Pending::Load(n) => format!("Replace your live save with '{n}'?\nYour current save is backed up automatically first."),
                 Pending::Delete(n) => format!("Permanently delete snapshot '{n}'?"),
@@ -878,7 +880,12 @@ impl eframe::App for App {
             egui::Window::new("Confirm").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label(text);
                 ui.horizontal(|ui| {
-                    if ui.button("Yes").clicked() {
+                    let yes = if destructive {
+                        egui::Button::new(RichText::new("Yes").strong().color(Color32::WHITE)).fill(pal.delete_fill)
+                    } else {
+                        egui::Button::new("Yes")
+                    };
+                    if ui.add(yes).clicked() {
                         decision = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
