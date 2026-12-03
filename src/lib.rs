@@ -748,11 +748,19 @@ pub fn timing_for_age(age: f64) -> Timing {
 }
 
 /// Decompress the copied game.db and run SQLite's quick_check (catches a torn copy).
+///
+/// quick_check returns one row per problem ("ok" when clean). Newer SQLite versions also report
+/// NOT NULL constraint violations ("NULL value in table.column"). Those are not file corruption:
+/// the game itself writes such rows, so they are ignored here. Only structural problems fail.
 pub fn verify_db(profile_dir: &Path) -> Res<()> {
     let db = TempDb::open(&profile_dir.join("game.db"))?;
-    let r: String = db.c().query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if r != "ok" {
-        bail!("database check failed: {r}");
+    let mut stmt = db.c().prepare("PRAGMA quick_check")?;
+    let rows: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+    drop(stmt);
+    let problems: Vec<&String> = rows.iter().filter(|r| r.as_str() != "ok" && !r.starts_with("NULL value in ")).collect();
+    if !problems.is_empty() {
+        let shown: Vec<&str> = problems.iter().take(5).map(|s| s.as_str()).collect();
+        bail!("database check failed: {}", shown.join("; "));
     }
     Ok(())
 }
