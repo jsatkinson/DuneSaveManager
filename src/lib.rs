@@ -75,6 +75,9 @@ pub struct Config {
     /// Screenshots on/off. Absent = on. When off, nothing screenshot-related is captured, stored or shown.
     #[serde(default)]
     pub screenshots: Option<bool>,
+    /// Environment selected in the GUI (`retail`, `beta`, ...), remembered between runs. Absent = pick automatically.
+    #[serde(default)]
+    pub env: Option<String>,
     // Tables go last (TOML wants plain values before tables).
     #[serde(default)]
     pub ui: UiConfig,
@@ -257,23 +260,175 @@ pub fn subdirs(p: &Path) -> Vec<PathBuf> {
     v
 }
 
-pub fn resolve_live(saves: &Option<PathBuf>, cfg: &Config) -> Res<PathBuf> {
-    let root = saves
-        .clone()
-        .or_else(|| cfg.saves_root.clone())
-        .or_else(|| fls_candidates().into_iter().next())
-        .ok_or("No Dune save folder found. Run `detect`, or set it with `config saves <path>` / --saves")?;
-    if root.join("game.db").exists() {
-        return Ok(root);
+// ───────────────────────── environments ─────────────────────────
+//
+// Dune keeps one save folder per Funcom Live Services environment, side by side:
+//   .../PlayerClientStorage/FLS_retail/<steam id>/game.db
+//   .../PlayerClientStorage/FLS_beta/<steam id>/game.db
+// An *environment* is the part after `FLS_`, lower-cased ("retail", "beta"); `Retail` is always assumed to exist.
+// Every snapshot remembers the environment it was taken from and loads back into it. Putting a snapshot into a
+// different environment is an explicit extra step (`resolve_load_target` with another `env`).
+
+pub const DEFAULT_ENV: &str = "retail";
+const FLS_PREFIX: &str = "fls_";
+
+fn strip_fls(s: &str) -> Option<&str> {
+    let head = s.get(..FLS_PREFIX.len())?;
+    head.eq_ignore_ascii_case(FLS_PREFIX).then(|| &s[FLS_PREFIX.len()..])
+}
+
+/// Normalizes user input to an environment key: "Beta", "beta" and "FLS_beta" all become "beta".
+pub fn norm_env(s: &str) -> String {
+    let t = s.trim();
+    strip_fls(t).unwrap_or(t).to_lowercase()
+}
+
+/// Display name of an environment key: "beta" -> "Beta".
+pub fn env_label(key: &str) -> String {
+    let mut c = key.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
-    if let Some(id) = &cfg.profile {
+}
+
+/// "FLS_beta" -> Some("beta"); anything else (including a bare "FLS_") -> None.
+fn env_key_of_dir(name: &str) -> Option<String> {
+    strip_fls(name).filter(|r| !r.is_empty()).map(|r| r.to_lowercase())
+}
+
+/// The nearest `FLS_*` folder among a path's ancestors (the path itself included) and its environment key.
+fn fls_ancestor(p: &Path) -> Option<(&Path, String)> {
+    p.ancestors().find_map(|a| {
+        let k = a.file_name().and_then(|n| n.to_str()).and_then(env_key_of_dir)?;
+        Some((a, k))
+    })
+}
+
+/// Environment a save folder belongs to; anything outside an `FLS_*` folder counts as Retail.
+pub fn env_of_path(p: &Path) -> String {
+    fls_ancestor(p).map(|(_, k)| k).unwrap_or_else(|| DEFAULT_ENV.into())
+}
+
+/// Byte range of the environment name inside a path string (`retail` in `...\FLS_retail\123`), for highlighting.
+pub fn env_span(path: &str) -> Option<(usize, usize)> {
+    let at = path.to_ascii_lowercase().rfind(FLS_PREFIX)?;
+    if at > 0 && !matches!(path.as_bytes()[at - 1], b'/' | b'\\') {
+        return None;
+    }
+    let start = at + FLS_PREFIX.len();
+    let end = path[start..].find(['/', '\\']).map_or(path.len(), |i| start + i);
+    (end > start).then_some((start, end))
+}
+
+/// The save location the user configured (or passed with --saves), if any.
+fn user_base(saves: &Option<PathBuf>, cfg: &Config) -> Option<PathBuf> {
+    saves.clone().or_else(|| cfg.saves_root.clone())
+}
+
+fn base_root(saves: &Option<PathBuf>, cfg: &Config) -> Option<PathBuf> {
+    user_base(saves, cfg).or_else(|| fls_candidates().into_iter().next())
+}
+
+/// The folder that holds the `FLS_*` environment folders (`PlayerClientStorage`), if the save location sits in one.
+pub fn env_parent(saves: &Option<PathBuf>, cfg: &Config) -> Option<PathBuf> {
+    let base = base_root(saves, cfg)?;
+    fls_ancestor(&base)?.0.parent().map(|p| p.to_path_buf())
+}
+
+/// An existing `FLS_<env>` folder under `parent` (any letter case), or the path it would be created at.
+fn env_dir_in(parent: &Path, key: &str) -> PathBuf {
+    subdirs(parent)
+        .into_iter()
+        .find(|d| d.file_name().and_then(|n| n.to_str()).and_then(env_key_of_dir).as_deref() == Some(key))
+        .unwrap_or_else(|| parent.join(format!("FLS_{key}")))
+}
+
+fn has_save(dir: &Path) -> bool {
+    dir.join("game.db").exists() || subdirs(dir).iter().any(|p| p.join("game.db").exists())
+}
+
+/// Environments that currently have a live save on disk (a `game.db` directly in `FLS_<env>` or in a profile folder).
+pub fn live_envs(saves: &Option<PathBuf>, cfg: &Config) -> Vec<String> {
+    let Some(parent) = env_parent(saves, cfg) else { return vec![] };
+    subdirs(&parent)
+        .into_iter()
+        .filter_map(|d| {
+            let k = d.file_name().and_then(|n| n.to_str()).and_then(env_key_of_dir)?;
+            has_save(&d).then_some(k)
+        })
+        .collect()
+}
+
+/// Every environment the app knows about: Retail (always), then the others (live save on disk or snapshots in the
+/// vault), alphabetically. More than one entry switches the multi-environment features on.
+pub fn detected_envs(saves: &Option<PathBuf>, cfg: &Config, metas: &[Meta]) -> Vec<String> {
+    let mut others: Vec<String> = live_envs(saves, cfg);
+    others.extend(metas.iter().map(|m| m.env()));
+    others.retain(|k| k != DEFAULT_ENV);
+    others.sort();
+    others.dedup();
+    let mut v = vec![DEFAULT_ENV.to_string()];
+    v.extend(others);
+    v
+}
+
+/// When the live `game.db` of an environment was last written.
+fn env_stamp(saves: &Option<PathBuf>, cfg: &Config, env: &str) -> Option<std::time::SystemTime> {
+    let p = resolve_live_in(saves, cfg, env).ok()?;
+    fs::metadata(p.join("game.db")).ok()?.modified().ok()
+}
+
+/// Environment to start in when none is remembered: the one the configured save location points into (if it is not
+/// Retail), else the one whose live `game.db` changed most recently, else Retail.
+pub fn default_env(saves: &Option<PathBuf>, cfg: &Config) -> String {
+    let live = live_envs(saves, cfg);
+    if let Some(b) = user_base(saves, cfg) {
+        let k = env_of_path(&b);
+        if k != DEFAULT_ENV && live.contains(&k) {
+            return k;
+        }
+    }
+    live.into_iter()
+        .filter_map(|k| env_stamp(saves, cfg, &k).map(|t| (t, k)))
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, k)| k)
+        .unwrap_or_else(|| DEFAULT_ENV.into())
+}
+
+/// The remembered environment if it is still known, else `default_env`.
+pub fn pick_env(saves: &Option<PathBuf>, cfg: &Config, envs: &[String]) -> String {
+    if let Some(e) = cfg.env.as_deref().map(norm_env) {
+        if envs.contains(&e) {
+            return e;
+        }
+    }
+    let d = default_env(saves, cfg);
+    if envs.contains(&d) { d } else { DEFAULT_ENV.into() }
+}
+
+/// Picks the save folder inside `root`. `strict`: a configured profile that is missing is an error instead of
+/// falling through to the hint / auto-detection (used for the environment the user configured explicitly).
+fn pick_profile(root: &Path, configured: Option<&str>, hint: Option<&str>, strict: bool) -> Res<PathBuf> {
+    if root.join("game.db").exists() {
+        return Ok(root.to_path_buf());
+    }
+    if let Some(id) = configured {
         let p = root.join(id);
         if p.exists() {
             return Ok(p);
         }
-        bail!("Configured profile {} not found under {}", id, root.display());
+        if strict {
+            bail!("Configured profile {} not found under {}", id, root.display());
+        }
     }
-    let mut profs: Vec<PathBuf> = subdirs(&root).into_iter().filter(|p| p.join("game.db").exists()).collect();
+    if let Some(id) = hint {
+        let p = root.join(id);
+        if p.join("game.db").exists() {
+            return Ok(p);
+        }
+    }
+    let mut profs: Vec<PathBuf> = subdirs(root).into_iter().filter(|p| p.join("game.db").exists()).collect();
     match profs.len() {
         0 => bail!("No game.db under {} (have you created a solo character yet?)", root.display()),
         1 => Ok(profs.remove(0)),
@@ -281,6 +436,66 @@ pub fn resolve_live(saves: &Option<PathBuf>, cfg: &Config) -> Res<PathBuf> {
             let names: Vec<String> = profs.iter().map(|p| p.file_name().unwrap().to_string_lossy().into()).collect();
             bail!("Several profiles found ({}). Choose one: config profile <id>", names.join(", "))
         }
+    }
+}
+
+/// The live save folder of one environment. The environment the configured location points into resolves exactly as
+/// before; the others are looked up next to it (`FLS_<env>`), preferring the same profile (Steam ID) folder.
+pub fn resolve_live_in(saves: &Option<PathBuf>, cfg: &Config, env: &str) -> Res<PathBuf> {
+    let env = norm_env(env);
+    let base = base_root(saves, cfg)
+        .ok_or("No Dune save folder found. Run `detect`, or set it with `config saves <path>` / --saves")?;
+    let own = fls_ancestor(&base).map(|(d, k)| (d.to_path_buf(), k));
+    let base_env = own.as_ref().map(|(_, k)| k.clone()).unwrap_or_else(|| DEFAULT_ENV.into());
+    if env == base_env {
+        return pick_profile(&base, cfg.profile.as_deref(), None, true);
+    }
+    let Some((fls, _)) = own else {
+        bail!("Environment '{}' needs the standard FLS_* folder layout, but {} is not inside one", env_label(&env), base.display())
+    };
+    let parent = fls.parent().ok_or("The save location has no parent folder")?;
+    let hint = if fls != base && base.join("game.db").exists() {
+        base.file_name().and_then(|n| n.to_str()).map(String::from)
+    } else {
+        None
+    };
+    pick_profile(&env_dir_in(parent, &env), cfg.profile.as_deref(), hint.as_deref(), false)
+}
+
+/// The live save folder of the environment `pick_env` would choose without any GUI state (used by older callers).
+pub fn resolve_live(saves: &Option<PathBuf>, cfg: &Config) -> Res<PathBuf> {
+    let env = pick_env(saves, cfg, &detected_envs(saves, cfg, &[]));
+    resolve_live_in(saves, cfg, &env)
+}
+
+/// Where a snapshot gets loaded to in `env`. Normally that is the environment's live save folder. For a non-Retail
+/// environment that has no save yet (no `FLS_<env>` folder, or an empty one) the folder is created by `load_snapshot`
+/// at the same place Retail uses: `FLS_<env>/<the Steam ID of the Retail save>` (falling back to the snapshot's own
+/// profile id). An environment folder that already holds profiles is never guessed at.
+pub fn resolve_load_target(saves: &Option<PathBuf>, cfg: &Config, env: &str, snapshot_profile: &str) -> Res<PathBuf> {
+    let env = norm_env(env);
+    let err = match resolve_live_in(saves, cfg, &env) {
+        Ok(p) => return Ok(p),
+        Err(e) => e,
+    };
+    if env == DEFAULT_ENV {
+        return Err(err);
+    }
+    let Some(parent) = env_parent(saves, cfg) else { return Err(err) };
+    let dir = env_dir_in(&parent, &env);
+    if subdirs(&dir).iter().any(|p| p.join("game.db").exists()) {
+        return Err(err);
+    }
+    let steam_id = match resolve_live_in(saves, cfg, DEFAULT_ENV) {
+        // Retail's game.db sits directly in FLS_retail (no Steam ID folder): do the same here.
+        Ok(r) if r.file_name().and_then(|n| n.to_str()).and_then(env_key_of_dir).is_some() => return Ok(dir),
+        Ok(r) => r.file_name().and_then(|n| n.to_str()).map(String::from),
+        Err(_) => None,
+    }
+    .or_else(|| Some(snapshot_profile.to_string()).filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())));
+    match steam_id {
+        Some(id) => Ok(dir.join(id)),
+        None => bail!("Can't tell which Steam ID folder to create in {}: no Retail save was found to copy it from", dir.display()),
     }
 }
 
@@ -999,6 +1214,17 @@ pub struct Meta {
     pub screenshot: Option<String>,
     pub bytes: u64,
     pub source_profile: String,
+    /// Environment (`retail`, `beta`, ...) the snapshot was taken from. Absent in snapshots made before environments
+    /// existed; those count as Retail.
+    #[serde(default)]
+    pub source_env: Option<String>,
+}
+
+impl Meta {
+    /// The environment this snapshot belongs to (Retail when unknown).
+    pub fn env(&self) -> String {
+        self.source_env.as_deref().map(norm_env).filter(|e| !e.is_empty()).unwrap_or_else(|| DEFAULT_ENV.into())
+    }
 }
 
 pub fn valid_name(n: &str) -> bool {
@@ -1105,6 +1331,7 @@ pub fn take_snapshot(vault: &Path, name: &str, live: &Path, cfg: &Config, note: 
         screenshot,
         bytes,
         source_profile: live.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(),
+        source_env: Some(env_of_path(live)),
     };
     if let Err(e) = fs::write(snap.join("meta.json"), serde_json::to_string_pretty(&meta)?) {
         let _ = fs::remove_dir_all(&snap);
@@ -1128,15 +1355,24 @@ pub fn all_meta(vault: &Path) -> Vec<Meta> {
     v
 }
 
-/// Replace the live save with a snapshot; returns the name of the auto-backup.
-pub fn load_snapshot(vault: &Path, name: &str, live: &Path, cfg: &Config) -> Res<String> {
+/// Replace the save in `live` with a snapshot; returns the name of the auto-backup of what was there (tagged with the
+/// environment of `live`), or None when `live` was missing or empty and there was nothing to back up. A missing `live`
+/// folder is created.
+pub fn load_snapshot(vault: &Path, name: &str, live: &Path, cfg: &Config) -> Res<Option<String>> {
     read_meta(vault, name)?;
     let data = vault.join(name).join("data");
     if !data.exists() {
         bail!("Snapshot data folder is missing");
     }
-    let auto = format!("_auto-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    take_snapshot(vault, &auto, live, cfg, Some(format!("auto-backup before loading '{name}'")), Shot::None)?;
+    let has_live = fs::read_dir(live).map_or(false, |mut d| d.next().is_some());
+    let auto = if has_live {
+        let auto = format!("_auto-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        take_snapshot(vault, &auto, live, cfg, Some(format!("auto-backup before loading '{name}'")), Shot::None)?;
+        Some(auto)
+    } else {
+        None
+    };
+    fs::create_dir_all(live)?;
     clear_dir(live)?;
     copy_dir(&data, live)?;
     Ok(auto)
@@ -1170,6 +1406,17 @@ pub fn delete_autosaves(vault: &Path) -> Res<usize> {
             fs::remove_dir_all(&d)?;
             n += 1;
         }
+    }
+    Ok(n)
+}
+
+/// Like `delete_autosaves`, but only the automatic backups that belong to one environment.
+pub fn delete_autosaves_in(vault: &Path, env: &str) -> Res<usize> {
+    let env = norm_env(env);
+    let mut n = 0;
+    for m in all_meta(vault).into_iter().filter(|m| m.name.starts_with("_auto-") && m.env() == env) {
+        fs::remove_dir_all(vault.join(&m.name))?;
+        n += 1;
     }
     Ok(n)
 }

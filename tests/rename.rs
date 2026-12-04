@@ -14,6 +14,7 @@ fn make(vault: &Path, name: &str) {
         screenshot: None,
         bytes: 0,
         source_profile: String::new(),
+        source_env: None,
     };
     fs::write(dir.join("meta.json"), serde_json::to_string(&meta).unwrap()).unwrap();
 }

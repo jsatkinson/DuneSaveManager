@@ -13,6 +13,10 @@ Two programs are built from this project:
   indicator, and the *Save snapshot* form (name, note, screenshot: automatic / pick a file / none).
 * Right: a card per snapshot with screenshot thumbnail, character, level, date, size and note,
   with **Load**, **Screenshot**, **Rename** (pen icon) and **Delete** buttons. Load asks for confirmation and backs up your live save first.
+* **Environments** (`FLS_retail`, `FLS_beta`, ...): shown only when more than one exists. A dropdown next to LIVE SAVE picks
+  the one you are working in; the grid then lists that environment's snapshots, and **Load** puts a snapshot back into its own
+  environment. **Alt+click on Load** moves it into another environment instead (with a warning, and your save there is
+  backed up first). See [Environments](#environments).
 * **Settings**: save location (auto-detected Steam path offered as a button; paste any other path), Steam account
   picker if several exist, vault folder, extra screenshot folders, an **Enable screenshots** switch (on by default; turn it off to hide everything screenshot-related), and **Probe database** to inspect the save
   when name/level don't show up, plus SQL overrides for them.
@@ -75,6 +79,23 @@ DuneSaveManagerCLI config vault "E:\DuneBackups"
 DuneSaveManagerCLI config show
 ```
 Per-run overrides: `--saves <path>` and `--vault <path>`.
+
+## Environments
+
+Dune keeps one save folder per environment next to each other (`...\PlayerClientStorage\FLS_retail`, `...\FLS_beta`).
+The part after `FLS_` is the environment name (`Retail`, `Beta`, ...). Retail is always assumed; the others are found
+automatically next to your `FLS_retail` folder, or through snapshots in the vault. Every snapshot remembers where it came
+from and **Load** puts it back there. To move a character between environments, load it into the other one explicitly
+(Alt+click on Load, or `load <name> --into <env>`); an environment without a save folder gets one, using the same Steam ID
+folder as Retail. Whether a save from one environment works in another depends on the game: content that exists only in
+one of them may not load, which is why a warning is shown and your save there is backed up first.
+
+```
+DuneSaveManagerCLI --env beta status             # work in beta for one command
+DuneSaveManagerCLI --env beta list
+DuneSaveManagerCLI load atreides-run --into beta # load a Retail snapshot into Beta
+DuneSaveManagerCLI config env beta               # remember the environment (config env auto = automatic)
+```
 
 ## Screenshots
 

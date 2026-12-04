@@ -59,6 +59,33 @@ impl Palette {
     }
 }
 
+/// Highlight shown for a moment after an alt+click load switches the environment (dropdown + name in the path).
+const ENV_GLOW: Color32 = Color32::from_rgb(0x3B, 0x7D, 0xD8);
+const GLOW_SECS: f32 = 1.5;
+
+/// Blend two opaque colors (t = 0 gives `a`, t = 1 gives `b`).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// The save path as one label with the environment name (`retail` in `...\FLS_retail\<id>`) brighter than the rest.
+fn path_job(ui: &egui::Ui, path: &str, bright: Color32) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let fmt = |color| egui::text::TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let weak = ui.visuals().weak_text_color();
+    let mut job = egui::text::LayoutJob::default();
+    match env_span(path) {
+        Some((a, b)) => {
+            job.append(&path[..a], 0.0, fmt(weak));
+            job.append(&path[a..b], 0.0, fmt(bright));
+            job.append(&path[b..], 0.0, fmt(weak));
+        }
+        None => job.append(path, 0.0, fmt(weak)),
+    }
+    job
+}
+
 /// Small "note" glyph (plain lines, not a button) drawn with the painter, so it needs no emoji font.
 fn note_icon(ui: &mut egui::Ui) -> egui::Response {
     let size = Vec2::splat(ui.spacing().interact_size.y);
@@ -107,7 +134,9 @@ fn default_height() -> f32 {
     let cfg = load_config();
     let mut names: Vec<String> = vec![];
     if let Ok(v) = vault_dir(&None, &cfg) {
-        for m in all_meta(&v).iter().filter(|m| !m.name.starts_with("_auto-")) {
+        let metas = all_meta(&v);
+        let env = pick_env(&None, &cfg, &detected_envs(&None, &cfg, &metas));
+        for m in metas.iter().filter(|m| !m.name.starts_with("_auto-") && m.env() == env) {
             let n = char_label(m);
             if !names.contains(&n) {
                 names.push(n);
@@ -171,7 +200,8 @@ enum ShotMode {
 }
 
 enum Pending {
-    Load(String),
+    /// Load snapshot `name` into environment `into` (its own environment unless alt+click picked another one).
+    Load { name: String, into: String },
     Delete(String),
     DeleteAutos,
 }
@@ -226,6 +256,13 @@ struct App {
     job: Option<Job>,
     /// Selected character tab in the snapshots list (None = all characters).
     char_tab: Option<String>,
+    /// Known environments (Retail first) and the one being worked in. More than one entry = multi-environment mode.
+    envs: Vec<String>,
+    env: String,
+    /// When the last alt+click load switched environments (drives the glow).
+    env_glow: Option<Instant>,
+    /// Snapshot waiting for the user to pick a target environment (alt+click with three or more environments).
+    pick_env_for: Option<String>,
     win: Option<WindowState>,
     win_written: Option<WindowState>,
     win_last_write: Instant,
@@ -276,6 +313,10 @@ impl App {
             thumbs: Default::default(),
             job: None,
             char_tab: None,
+            envs: vec![DEFAULT_ENV.to_string()],
+            env: DEFAULT_ENV.to_string(),
+            env_glow: None,
+            pick_env_for: None,
             win: None,
             win_written: None,
             win_last_write: Instant::now(),
@@ -310,7 +351,11 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        self.live = resolve_live(&None, &self.cfg).map_err(|e| e.to_string());
+        let vault = vault_dir(&None, &self.cfg);
+        let metas = vault.as_ref().map(|v| all_meta(v)).unwrap_or_default();
+        self.envs = detected_envs(&None, &self.cfg, &metas);
+        self.env = pick_env(&None, &self.cfg, &self.envs);
+        self.live = resolve_live_in(&None, &self.cfg, &self.env).map_err(|e| e.to_string());
         self.info = None;
         self.info_err = None;
         if let Ok(p) = &self.live {
@@ -319,9 +364,9 @@ impl App {
                 Err(e) => self.info_err = Some(e.to_string()),
             }
         }
-        match vault_dir(&None, &self.cfg) {
+        match vault {
             Ok(v) => {
-                self.metas = all_meta(&v);
+                self.metas = metas;
                 self.thumbs.clear();
                 let shots_on = self.cfg.screenshots_enabled();
                 for m in &self.metas {
@@ -335,6 +380,33 @@ impl App {
             }
             Err(e) => self.say(e, true),
         }
+    }
+
+    /// Work in another environment (remembered for the next start). `glow` highlights the change for a moment.
+    fn set_env(&mut self, env: &str, glow: bool) {
+        let env = norm_env(env);
+        self.cfg.env = Some(env.clone());
+        if let Err(e) = update_config(|c| c.env = Some(env)) {
+            self.say(e, true);
+        }
+        self.char_tab = None;
+        self.refresh();
+        if glow {
+            self.env_glow = Some(Instant::now());
+        }
+    }
+
+    /// 1.0 right after an environment switch, fading to 0.0 over `GLOW_SECS`.
+    fn glow_amount(&mut self, ctx: &egui::Context) -> f32 {
+        let Some(t0) = self.env_glow else { return 0.0 };
+        let t = t0.elapsed().as_secs_f32() / GLOW_SECS;
+        if t >= 1.0 {
+            self.env_glow = None;
+            return 0.0;
+        }
+        ctx.request_repaint();
+        let k = 1.0 - t;
+        k * k * (3.0 - 2.0 * k)
     }
 
     fn live_path(&self) -> Option<PathBuf> {
@@ -464,25 +536,44 @@ impl App {
     fn do_pending(&mut self, ctx: &egui::Context) {
         let Some(p) = self.pending.take() else { return };
         match p {
-            Pending::Load(name) => {
+            Pending::Load { name, into } => {
                 if game_running() {
                     return self.say("The game is running. Exit it before loading a character.", true);
                 }
-                let Some(live) = self.live_path() else {
-                    return self.say("No live save found.", true);
+                let meta = match read_meta(&self.vault, &name) {
+                    Ok(m) => m,
+                    Err(e) => return self.say(e, true),
                 };
+                let live = match resolve_load_target(&None, &self.cfg, &into, &meta.source_profile) {
+                    Ok(p) => p,
+                    Err(e) => return self.say(e, true),
+                };
+                let created = !live.exists();
                 match load_snapshot(&self.vault, &name, &live, &self.cfg) {
                     Ok(auto) => {
-                        self.say(
-                            format!("Loaded '{name}'. Previous save kept as '{auto}'. Disable Steam Cloud for Dune or it may sync the wrong slot back."),
-                            false,
-                        );
-                        self.refresh();
+                        let multi = self.envs.len() > 1;
+                        let mut msg = if multi { format!("Loaded '{name}' into {}.", env_label(&into)) } else { format!("Loaded '{name}'.") };
+                        match auto {
+                            Some(a) => msg += &format!(" Previous save kept as '{a}'."),
+                            None if created => msg += &format!(" Created {}.", live.display()),
+                            None => {}
+                        }
+                        let switched = into != self.env;
+                        if switched {
+                            msg += &format!(" Switched to {}.", env_label(&into));
+                        }
+                        msg += " Disable Steam Cloud for Dune or it may sync the wrong slot back.";
+                        self.say(msg, false);
+                        if switched {
+                            self.set_env(&into, true);
+                        } else {
+                            self.refresh();
+                        }
                     }
                     Err(e) => self.say(e, true),
                 }
             }
-            Pending::DeleteAutos => match delete_autosaves(&self.vault) {
+            Pending::DeleteAutos => match delete_autosaves_in(&self.vault, &self.env) {
                 Ok(n) => {
                     self.say(format!("Deleted {n} automatic backup(s)."), false);
                     self.refresh();
@@ -617,7 +708,38 @@ impl eframe::App for App {
         egui::SidePanel::left("left").resizable(false).exact_width(330.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("LIVE SAVE").strong().color(pal.accent));
+            let glow = self.glow_amount(ctx);
+            if self.envs.len() > 1 {
+                let mut chosen: Option<String> = None;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("LIVE SAVE").strong().color(pal.accent));
+                    ui.scope(|ui| {
+                        if glow > 0.0 {
+                            let w = &mut ui.visuals_mut().widgets;
+                            for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                                v.bg_stroke = egui::Stroke::new(1.0 + glow, mix(v.bg_stroke.color, ENV_GLOW, glow));
+                                v.weak_bg_fill = mix(v.weak_bg_fill, ENV_GLOW, 0.45 * glow);
+                            }
+                        }
+                        let r = egui::ComboBox::from_id_source("env_combo").selected_text(env_label(&self.env)).width(90.0).show_ui(ui, |ui| {
+                            for e in &self.envs {
+                                if ui.selectable_label(*e == self.env, env_label(e)).clicked() {
+                                    chosen = Some(e.clone());
+                                }
+                            }
+                        });
+                        if glow > 0.0 {
+                            ui.painter().rect_stroke(r.response.rect.expand(2.0), 5.0, egui::Stroke::new(2.0 * glow + 1.0, mix(ui.visuals().panel_fill, ENV_GLOW, 0.6 * glow)));
+                        }
+                        r.response.on_hover_text("Environment (FLS_ folder) you are working in");
+                    });
+                });
+                if let Some(e) = chosen.filter(|e| *e != self.env) {
+                    self.set_env(&e, false);
+                }
+            } else {
+                ui.label(RichText::new("LIVE SAVE").strong().color(pal.accent));
+            }
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
                 match (&self.live, &self.info, &self.info_err) {
@@ -644,7 +766,11 @@ impl eframe::App for App {
                             ui.colored_label(pal.err, format!("Can't read game.db: {e}"));
                         }
                         ui.add_space(4.0);
-                        ui.weak(p.display().to_string());
+                        if self.envs.len() > 1 {
+                            ui.label(path_job(ui, &p.display().to_string(), mix(ui.visuals().strong_text_color(), ENV_GLOW, glow)));
+                        } else {
+                            ui.weak(p.display().to_string());
+                        }
                         if ui.small_button("Open folder").clicked() {
                             open_path(p);
                         }
@@ -723,11 +849,12 @@ impl eframe::App for App {
         }
 
         // ── central: snapshot cards
-        let mut load: Option<String> = None;
+        let mut load: Option<(String, bool)> = None;
         let mut del: Option<String> = None;
         let mut del_autos = false;
         let mut attach: Option<String> = None;
         let mut rename: Option<String> = None;
+        let (multi_env, env_now) = (self.envs.len() > 1, self.env.clone());
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SNAPSHOTS").strong().color(pal.accent));
@@ -735,7 +862,7 @@ impl eframe::App for App {
                 if ui.small_button("Open vault folder").clicked() {
                     open_path(&self.vault);
                 }
-                let n_auto = self.metas.iter().filter(|m| m.name.starts_with("_auto-")).count();
+                let n_auto = self.metas.iter().filter(|m| m.name.starts_with("_auto-") && m.env() == self.env).count();
                 let del_btn = egui::Button::new(RichText::new(format!("Delete autosaves ({n_auto})")).color(Color32::WHITE).size(12.0))
                     .fill(pal.delete_fill)
                     .small();
@@ -744,7 +871,7 @@ impl eframe::App for App {
                 }
             });
             ui.separator();
-            let visible: Vec<&Meta> = self.metas.iter().filter(|m| self.show_auto || !m.name.starts_with("_auto-")).collect();
+            let visible: Vec<&Meta> = self.metas.iter().filter(|m| m.env() == self.env).filter(|m| self.show_auto || !m.name.starts_with("_auto-")).collect();
             // Character tabs, only when the vault holds more than one character (most recently saved first).
             let mut names: Vec<String> = vec![];
             for m in &visible {
@@ -817,8 +944,12 @@ impl eframe::App for App {
                                 // line 3: buttons + note icon
                                 ui.horizontal(|ui| {
                                     let load_btn = egui::Button::new(RichText::new("Load").strong().color(Color32::WHITE)).fill(pal.load_fill).min_size(Vec2::new(54.0, 0.0));
-                                    if ui.add_enabled(!running, load_btn).on_disabled_hover_text("Close the game first").clicked() {
-                                        load = Some(m.name.clone());
+                                    let mut load_resp = ui.add_enabled(!running, load_btn).on_disabled_hover_text("Close the game first");
+                                    if multi_env {
+                                        load_resp = load_resp.on_hover_text(format!("Load into {}\nAlt+click: load into another environment", env_label(&env_now)));
+                                    }
+                                    if load_resp.clicked() {
+                                        load = Some((m.name.clone(), ui.input(|i| i.modifiers.alt)));
                                     }
                                     if shots_on && ui.button("Screenshot").clicked() {
                                         attach = Some(m.name.clone());
@@ -845,8 +976,16 @@ impl eframe::App for App {
                 }
             });
         });
-        if let Some(n) = load {
-            self.pending = Some(Pending::Load(n));
+        if let Some((n, alt)) = load {
+            let others: Vec<String> = self.envs.iter().filter(|e| **e != self.env).cloned().collect();
+            if !alt || others.is_empty() {
+                self.pending = Some(Pending::Load { name: n, into: self.env.clone() });
+            } else if others.len() == 1 {
+                // Only two environments: the other one is the only sensible target.
+                self.pending = Some(Pending::Load { name: n, into: others[0].clone() });
+            } else {
+                self.pick_env_for = Some(n);
+            }
         }
         if del_autos {
             self.pending = Some(Pending::DeleteAutos);
@@ -864,17 +1003,54 @@ impl eframe::App for App {
             self.rename_for = Some(RenameDlg { old: n.clone(), new: n, err: None, focus: true });
         }
 
+        // ── alt+click with three or more environments: which one?
+        let mut picked: Option<(String, String)> = None;
+        let mut cancel_pick = false;
+        if let Some(name) = &self.pick_env_for {
+            egui::Window::new("Load into which environment?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(format!("Load '{name}' into:"));
+                ui.horizontal(|ui| {
+                    for e in self.envs.iter().filter(|e| **e != self.env) {
+                        if ui.button(env_label(e)).clicked() {
+                            picked = Some((name.clone(), e.clone()));
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_pick = true;
+                    }
+                });
+            });
+        }
+        if let Some((name, into)) = picked {
+            self.pick_env_for = None;
+            self.pending = Some(Pending::Load { name, into });
+        } else if cancel_pick {
+            self.pick_env_for = None;
+        }
+
         // ── confirm dialog
         let mut decision: Option<bool> = None;
         if let Some(p) = &self.pending {
             // Permanent deletions get a red "Yes" so they can't be confirmed on autopilot.
             let destructive = matches!(p, Pending::Delete(_) | Pending::DeleteAutos);
             let text = match p {
-                Pending::Load(n) => format!("Replace your live save with '{n}'?\nYour current save is backed up automatically first."),
+                Pending::Load { name, into } => {
+                    let from = self.metas.iter().find(|m| m.name == *name).map(|m| m.env()).unwrap_or_else(|| self.env.clone());
+                    if *into != from {
+                        format!(
+                            "Load {} snapshot '{name}' into {}?\nYour current {} save is backed up automatically first.\nThe environments may not have the same content - loading a save from one into the other can break it.",
+                            env_label(&from), env_label(into), env_label(into)
+                        )
+                    } else if self.envs.len() > 1 {
+                        format!("Replace your live {} save with '{name}'?\nYour current save is backed up automatically first.", env_label(into))
+                    } else {
+                        format!("Replace your live save with '{name}'?\nYour current save is backed up automatically first.")
+                    }
+                }
                 Pending::Delete(n) => format!("Permanently delete snapshot '{n}'?"),
                 Pending::DeleteAutos => format!(
                     "Permanently delete all {} automatic backups?\n(These are the copies made automatically before each load.)",
-                    self.metas.iter().filter(|m| m.name.starts_with("_auto-")).count()
+                    self.metas.iter().filter(|m| m.name.starts_with("_auto-") && m.env() == self.env).count()
                 ),
             };
             egui::Window::new("Confirm").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
