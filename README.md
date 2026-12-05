@@ -43,6 +43,7 @@ SQLite is bundled, nothing else to install.
 ## Command line quick start
 
 ```
+DuneSaveManagerCLI version                     # print the version (also: --version)
 DuneSaveManagerCLI detect                      # find your save folder (Steam default)
 DuneSaveManagerCLI status                      # who is in the live save right now?
 DuneSaveManagerCLI save atreides-run -n "pre-Arrakeen"

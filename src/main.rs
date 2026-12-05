@@ -82,6 +82,8 @@ enum Cmd {
         /// Snapshot name; omit for the live save
         name: Option<String>,
     },
+    /// Print the version (same as --version)
+    Version,
 }
 
 #[derive(Subcommand)]
@@ -127,9 +129,15 @@ fn main() {
 
 fn run() -> Res<()> {
     let cli = Cli::parse();
+    // Answer before load_config(), which may migrate or create settings files.
+    if let Cmd::Version = cli.cmd {
+        println!("DuneSaveManagerCLI {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut cfg = load_config();
 
     match &cli.cmd {
+        Cmd::Version => unreachable!("handled above"),
         Cmd::Detect => {
             let found = fls_candidates();
             if found.is_empty() {
