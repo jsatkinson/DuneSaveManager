@@ -5,6 +5,7 @@
 - **Screenshots setting** (Settings > Enable screenshots, on by default; CLI: `config screenshots on|off`). When off, snapshots are saved without a screenshot and everything screenshot-related is hidden: the screenshot options in the save form, the thumbnails and the Screenshot button on the cards, the extra screenshot folders, and the screenshots in the HTML gallery. Existing screenshots are kept on disk and show up again when the setting is turned back on.
 
 ### Changed
+- The window title now shows the version, e.g. "Dune Solo Save Manager v1.0.2".
 - The **Yes** button in the "Permanently delete" confirmations (a snapshot, or all automatic backups) is now red.
 
 ## [1.0.2] - 2026-11-19

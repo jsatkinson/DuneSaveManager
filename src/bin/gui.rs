@@ -1199,12 +1199,19 @@ fn load_window_icon() -> Option<egui::IconData> {
     Some(egui::IconData { rgba: img.into_raw(), width, height })
 }
 
+/// Window title and eframe app name. eframe keys its storage on the app name, so keep it stable.
+const APP_TITLE: &str = "Dune Solo Save Manager";
+
 fn main() -> eframe::Result<()> {
     let listener = match claim_instance() {
         Instance::Existing => return Ok(()),
         Instance::Primary(l) => l,
     };
-    let mut viewport = egui::ViewportBuilder::default().with_min_inner_size([800.0, 500.0]);
+    // Show the version in the title bar. Set it on the viewport instead of changing the app name
+    // passed to run_native: eframe also keys its storage location on that name.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!("{APP_TITLE} v{}", env!("CARGO_PKG_VERSION")))
+        .with_min_inner_size([800.0, 500.0]);
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -1228,7 +1235,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Dune Solo Save Manager",
+        APP_TITLE,
         opts,
         Box::new(|cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
