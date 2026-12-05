@@ -6,7 +6,6 @@
 
 ### Changed
 - The window title now shows the version, e.g. "Dune Solo Save Manager v1.0.2".
-- The command line tool has a `version` command (`DuneSaveManagerCLI version`), the same as `--version`.
 - The **Yes** button in the "Permanently delete" confirmations (a snapshot, or all automatic backups) is now red.
 
 ## [1.0.2] - 2026-11-19
