@@ -1,4 +1,4 @@
-## [Unreleased]
+## [1.1.0] - 2026-12-05
 
 ### Added
 - **Multiple environments** (`FLS_retail`, `FLS_beta`, ...). When a save from another environment is found (a `game.db` in a sibling `FLS_*` folder) or the vault holds snapshots taken from one, a dropdown appears next to LIVE SAVE with the environments (`Retail`, `Beta`, ...; Retail is always there). It switches the live save, the Save snapshot form and the snapshot grid, which shows only the selected environment's snapshots. The choice is remembered between runs; the first time, the environment you played most recently is selected. The environment name is brighter in the save path. Without other environments nothing changes in the UI.
@@ -6,6 +6,14 @@
 - Blue glow (about 1.5 s) as feedback: around the character name and level after any load, around the snapshot cards whenever the environment changes (dropdown or alt+click load), and, after an alt+click load, on the dropdown and the environment name in the path.
 - Command line: `--env <name>` (which environment a command works in), `load <name> --into <env>`, `config env <name|auto>`. `list` shows the selected environment's snapshots when there is more than one; `info`, `config show` and `detect` show environment information.
 - Snapshots record the environment they were taken from (`source_env` in `meta.json`). Snapshots made before this version count as Retail.
+
+### Fixed
+NULL issue on Custom Settings that equal 0
+
+## [1.0.3] - 2026-11-30
+
+### Added
+
 - **Rename a snapshot.** Each card has a pen button next to Delete that opens a rename dialog. The command line tool has the same as `DuneSaveManagerCLI rename <name> <new-name>`.
 - **Screenshots setting** (Settings > Enable screenshots, on by default; CLI: `config screenshots on|off`). When off, snapshots are saved without a screenshot and everything screenshot-related is hidden: the screenshot options in the save form, the thumbnails and the Screenshot button on the cards, the extra screenshot folders, and the screenshots in the HTML gallery. Existing screenshots are kept on disk and show up again when the setting is turned back on.
 
