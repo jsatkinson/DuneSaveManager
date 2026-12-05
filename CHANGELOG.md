@@ -7,6 +7,9 @@
 - Command line: `--env <name>` (which environment a command works in), `load <name> --into <env>`, `config env <name|auto>`. `list` shows the selected environment's snapshots when there is more than one; `info`, `config show` and `detect` show environment information.
 - Snapshots record the environment they were taken from (`source_env` in `meta.json`). Snapshots made before this version count as Retail.
 
+### Changed
+- The window title now shows the version, e.g. "Dune Solo Save Manager v1.1.0".
+
 ### Fixed
 NULL issue on Custom Settings that equal 0
 
