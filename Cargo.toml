@@ -1,6 +1,6 @@
 [package]
 name = "DuneSaveManager"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 description = "Save + character manager for Dune: Awakening solo mode"
 
