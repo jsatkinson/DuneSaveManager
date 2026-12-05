@@ -65,14 +65,54 @@ const GLOW_SECS: f32 = 1.5;
 
 /// Blend two opaque colors (t = 0 gives `a`, t = 1 gives `b`).
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    let l = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// 1.0 right after a trigger, fading smoothly to 0.0 over `GLOW_SECS`; keeps repainting while it runs.
+fn fade(ctx: &egui::Context, slot: &mut Option<Instant>) -> f32 {
+    let Some(t0) = *slot else { return 0.0 };
+    let t = t0.elapsed().as_secs_f32() / GLOW_SECS;
+    if t >= 1.0 {
+        *slot = None;
+        return 0.0;
+    }
+    ctx.request_repaint();
+    let k = 1.0 - t;
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// A few concentric blue outlines inside `rect`, strongest on the outside: the "glow" around a block.
+fn glow_ring(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    glow: f32,
+    bg: Color32,
+    rounding: f32,
+    rings: usize,
+) {
+    for i in 0..rings {
+        let k = glow * (1.0 - 0.3 * i as f32);
+        painter.rect_stroke(
+            rect.shrink(0.75 + 1.25 * i as f32),
+            rounding,
+            egui::Stroke::new(1.5_f32, mix(bg, ENV_GLOW, k)),
+        );
+    }
 }
 
 /// The save path as one label with the environment name (`retail` in `...\FLS_retail\<id>`) brighter than the rest.
 fn path_job(ui: &egui::Ui, path: &str, bright: Color32) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let fmt = |color| egui::text::TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let fmt = |color| egui::text::TextFormat {
+        font_id: font.clone(),
+        color,
+        ..Default::default()
+    };
     let weak = ui.visuals().weak_text_color();
     let mut job = egui::text::LayoutJob::default();
     match env_span(path) {
@@ -90,13 +130,18 @@ fn path_job(ui: &egui::Ui, path: &str, bright: Color32) -> egui::text::LayoutJob
 fn note_icon(ui: &mut egui::Ui) -> egui::Response {
     let size = Vec2::splat(ui.spacing().interact_size.y);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    let color = if resp.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+    let color = if resp.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
     let r = rect.shrink(size.x * 0.2);
     let stroke = egui::Stroke::new(1.5_f32, color);
     for i in 0..4 {
         let y = r.top() + r.height() * (i as f32 / 3.0);
         let x2 = if i == 3 { r.center().x } else { r.right() };
-        ui.painter().line_segment([egui::pos2(r.left(), y), egui::pos2(x2, y)], stroke);
+        ui.painter()
+            .line_segment([egui::pos2(r.left(), y), egui::pos2(x2, y)], stroke);
     }
     resp
 }
@@ -106,19 +151,35 @@ fn pen_button(ui: &mut egui::Ui) -> egui::Response {
     let size = Vec2::splat(ui.spacing().interact_size.y);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let vis = *ui.style().interact(&resp);
-    ui.painter().rect(rect, vis.rounding, vis.weak_bg_fill, vis.bg_stroke);
+    ui.painter()
+        .rect(rect, vis.rounding, vis.weak_bg_fill, vis.bg_stroke);
     let r = rect.shrink(size.x * 0.27);
-    let (tip, end) = (egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.top()));
+    let (tip, end) = (
+        egui::pos2(r.left(), r.bottom()),
+        egui::pos2(r.right(), r.top()),
+    );
     let at = |t: f32| tip + (end - tip) * t;
     let color = vis.fg_stroke.color;
-    ui.painter().line_segment([at(0.3), end], egui::Stroke::new(3.0_f32, color)); // barrel
-    ui.painter().line_segment([tip, at(0.3)], egui::Stroke::new(1.2_f32, color)); // nib
-    ui.painter().line_segment([egui::pos2(r.left() - 1.0, r.bottom() + 1.5), egui::pos2(r.left() + r.width() * 0.45, r.bottom() + 1.5)], egui::Stroke::new(1.0_f32, color)); // ink line
+    ui.painter()
+        .line_segment([at(0.3), end], egui::Stroke::new(3.0_f32, color)); // barrel
+    ui.painter()
+        .line_segment([tip, at(0.3)], egui::Stroke::new(1.2_f32, color)); // nib
+    ui.painter().line_segment(
+        [
+            egui::pos2(r.left() - 1.0, r.bottom() + 1.5),
+            egui::pos2(r.left() + r.width() * 0.45, r.bottom() + 1.5),
+        ],
+        egui::Stroke::new(1.0_f32, color),
+    ); // ink line
     resp
 }
 
 fn char_label(m: &Meta) -> String {
-    m.character.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Unknown".into())
+    m.character
+        .name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "Unknown".into())
 }
 
 /// Default window width: left panel and margins (362) + exactly two cards (2 x 292) + their gap (10),
@@ -136,7 +197,10 @@ fn default_height() -> f32 {
     if let Ok(v) = vault_dir(&None, &cfg) {
         let metas = all_meta(&v);
         let env = pick_env(&None, &cfg, &detected_envs(&None, &cfg, &metas));
-        for m in metas.iter().filter(|m| !m.name.starts_with("_auto-") && m.env() == env) {
+        for m in metas
+            .iter()
+            .filter(|m| !m.name.starts_with("_auto-") && m.env() == env)
+        {
             let n = char_label(m);
             if !names.contains(&n) {
                 names.push(n);
@@ -161,7 +225,11 @@ fn wants_dark(pref: ThemePref, system: Option<eframe::Theme>) -> bool {
 }
 
 fn visuals_for(dark: bool) -> egui::Visuals {
-    if dark { egui::Visuals::dark() } else { egui::Visuals::light() }
+    if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    }
 }
 
 /// Window geometry remembered between runs (settings.toml, [window]).
@@ -169,7 +237,11 @@ fn load_window_state() -> Option<WindowState> {
     let w = load_config().window?;
     // Ignore obviously bogus values (e.g. a minimized window parked at -32000).
     let sane_pos = |v: Option<f32>| v.map_or(true, |v| (-4000.0..=9000.0).contains(&v));
-    ((800.0..=8000.0).contains(&w.w) && (500.0..=6000.0).contains(&w.h) && sane_pos(w.x) && sane_pos(w.y)).then_some(w)
+    ((800.0..=8000.0).contains(&w.w)
+        && (500.0..=6000.0).contains(&w.h)
+        && sane_pos(w.x)
+        && sane_pos(w.y))
+    .then_some(w)
 }
 
 fn save_window_state(w: &WindowState) {
@@ -201,7 +273,10 @@ enum ShotMode {
 
 enum Pending {
     /// Load snapshot `name` into environment `into` (its own environment unless alt+click picked another one).
-    Load { name: String, into: String },
+    Load {
+        name: String,
+        into: String,
+    },
     Delete(String),
     DeleteAutos,
 }
@@ -261,6 +336,10 @@ struct App {
     env: String,
     /// When the last alt+click load switched environments (drives the glow).
     env_glow: Option<Instant>,
+    /// When the last load finished (glow around the character name and level).
+    live_glow: Option<Instant>,
+    /// When the environment last changed, by any means (glow around the snapshot cards).
+    grid_glow: Option<Instant>,
     /// Snapshot waiting for the user to pick a target environment (alt+click with three or more environments).
     pick_env_for: Option<String>,
     win: Option<WindowState>,
@@ -284,12 +363,24 @@ impl App {
         let cfg = load_config();
         let theme = cfg.ui.theme;
         let mut a = App {
-            saves_edit: cfg.saves_root.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
-            vault_edit: cfg.vault.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            saves_edit: cfg
+                .saves_root
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            vault_edit: cfg
+                .vault
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             shots_edit: String::new(),
             name_sql: cfg.name_sql.clone().unwrap_or_default(),
             level_sql: cfg.level_sql.clone().unwrap_or_default(),
-            log_edit: cfg.log_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            log_edit: cfg
+                .log_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             cfg,
             live: Err("not loaded".into()),
             info: None,
@@ -316,6 +407,8 @@ impl App {
             envs: vec![DEFAULT_ENV.to_string()],
             env: DEFAULT_ENV.to_string(),
             env_glow: None,
+            live_glow: None,
+            grid_glow: None,
             pick_env_for: None,
             win: None,
             win_written: None,
@@ -391,22 +484,10 @@ impl App {
         }
         self.char_tab = None;
         self.refresh();
+        self.grid_glow = Some(Instant::now());
         if glow {
             self.env_glow = Some(Instant::now());
         }
-    }
-
-    /// 1.0 right after an environment switch, fading to 0.0 over `GLOW_SECS`.
-    fn glow_amount(&mut self, ctx: &egui::Context) -> f32 {
-        let Some(t0) = self.env_glow else { return 0.0 };
-        let t = t0.elapsed().as_secs_f32() / GLOW_SECS;
-        if t >= 1.0 {
-            self.env_glow = None;
-            return 0.0;
-        }
-        ctx.request_repaint();
-        let k = 1.0 - t;
-        k * k * (3.0 - 2.0 * k)
     }
 
     fn live_path(&self) -> Option<PathBuf> {
@@ -418,7 +499,12 @@ impl App {
     fn track_window(&mut self, ctx: &egui::Context) {
         let (inner, outer, maxi, mini) = ctx.input(|i| {
             let v = i.viewport();
-            (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false))
+            (
+                v.inner_rect,
+                v.outer_rect,
+                v.maximized.unwrap_or(false),
+                v.minimized.unwrap_or(false),
+            )
         });
         if mini {
             return;
@@ -449,12 +535,19 @@ impl App {
     }
 
     fn auto_name(&self) -> String {
-        suggest_name(&self.vault, self.info.as_ref().and_then(|i| i.name.as_deref()))
+        suggest_name(
+            &self.vault,
+            self.info.as_ref().and_then(|i| i.name.as_deref()),
+        )
     }
 
     fn do_save(&mut self, ctx: &egui::Context) {
         let typed = self.new_name.trim().to_string();
-        let name = if typed.is_empty() { self.auto_name() } else { typed };
+        let name = if typed.is_empty() {
+            self.auto_name()
+        } else {
+            typed
+        };
         if !valid_name(&name) {
             return self.say("Name may only contain letters, digits, spaces, . _ -", true);
         }
@@ -466,7 +559,11 @@ impl App {
         };
         let (cfg, vault) = (self.cfg.clone(), self.vault.clone());
         let note = Some(self.new_note.trim().to_string()).filter(|s| !s.is_empty());
-        let mode = if self.cfg.screenshots_enabled() { self.shot_mode } else { ShotMode::Off };
+        let mode = if self.cfg.screenshots_enabled() {
+            self.shot_mode
+        } else {
+            ShotMode::Off
+        };
         let (max_age, shot_file) = (self.max_age, PathBuf::from(self.shot_file.trim()));
         let (tx, rx) = mpsc::channel::<Msg>();
         let ctx2 = ctx.clone();
@@ -489,14 +586,19 @@ impl App {
                 say(format!("{w} - using the newest Steam screenshot instead."));
             }
             let mut progress = |s: String| say(s);
-            let res = safe_snapshot(&vault, &name, &live, &cfg, note, shot, true, &mut progress).map_err(|e| e.to_string());
+            let res = safe_snapshot(&vault, &name, &live, &cfg, note, shot, true, &mut progress)
+                .map_err(|e| e.to_string());
             if let Some(t) = tmp {
                 let _ = std::fs::remove_file(t);
             }
             let _ = tx.send(Msg::Done(res));
             ctx2.request_repaint();
         });
-        self.job = Some(Job { rx, status: "Starting…".into(), warn: None });
+        self.job = Some(Job {
+            rx,
+            status: "Starting…".into(),
+            warn: None,
+        });
     }
 
     fn poll_job(&mut self) {
@@ -516,7 +618,10 @@ impl App {
         self.job = None;
         match r {
             Ok(m) => {
-                let msg = if m.screenshot.is_some() || self.shot_mode == ShotMode::Off || !self.cfg.screenshots_enabled() {
+                let msg = if m.screenshot.is_some()
+                    || self.shot_mode == ShotMode::Off
+                    || !self.cfg.screenshots_enabled()
+                {
                     format!("Saved '{}'.", m.name)
                 } else {
                     match warn {
@@ -538,13 +643,17 @@ impl App {
         match p {
             Pending::Load { name, into } => {
                 if game_running() {
-                    return self.say("The game is running. Exit it before loading a character.", true);
+                    return self.say(
+                        "The game is running. Exit it before loading a character.",
+                        true,
+                    );
                 }
                 let meta = match read_meta(&self.vault, &name) {
                     Ok(m) => m,
                     Err(e) => return self.say(e, true),
                 };
-                let live = match resolve_load_target(&None, &self.cfg, &into, &meta.source_profile) {
+                let live = match resolve_load_target(&None, &self.cfg, &into, &meta.source_profile)
+                {
                     Ok(p) => p,
                     Err(e) => return self.say(e, true),
                 };
@@ -552,7 +661,11 @@ impl App {
                 match load_snapshot(&self.vault, &name, &live, &self.cfg) {
                     Ok(auto) => {
                         let multi = self.envs.len() > 1;
-                        let mut msg = if multi { format!("Loaded '{name}' into {}.", env_label(&into)) } else { format!("Loaded '{name}'.") };
+                        let mut msg = if multi {
+                            format!("Loaded '{name}' into {}.", env_label(&into))
+                        } else {
+                            format!("Loaded '{name}'.")
+                        };
                         match auto {
                             Some(a) => msg += &format!(" Previous save kept as '{a}'."),
                             None if created => msg += &format!(" Created {}.", live.display()),
@@ -569,6 +682,7 @@ impl App {
                         } else {
                             self.refresh();
                         }
+                        self.live_glow = Some(Instant::now());
                     }
                     Err(e) => self.say(e, true),
                 }
@@ -635,7 +749,11 @@ impl App {
     }
 
     fn profile_choices(&self) -> Vec<String> {
-        let root = self.cfg.saves_root.clone().or_else(|| fls_candidates().into_iter().next());
+        let root = self
+            .cfg
+            .saves_root
+            .clone()
+            .or_else(|| fls_candidates().into_iter().next());
         match root {
             Some(r) if !r.join("game.db").exists() => subdirs(&r)
                 .into_iter()
@@ -671,7 +789,9 @@ impl eframe::App for App {
         // ── top bar
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(RichText::new("Dune: Awakening  |  Solo Save Manager").color(pal.accent));
+                ui.heading(
+                    RichText::new("Dune: Awakening  |  Solo Save Manager").color(pal.accent),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Settings").clicked() {
                         self.settings_open = true;
@@ -681,7 +801,10 @@ impl eframe::App for App {
                         self.refresh();
                     }
                     let (c, t) = if running {
-                        (pal.running, "Game running - saving is timed to its DB save; loading is disabled")
+                        (
+                            pal.running,
+                            "Game running - saving is timed to its DB save; loading is disabled",
+                        )
                     } else {
                         (pal.ok, "Game closed")
                     };
@@ -708,7 +831,8 @@ impl eframe::App for App {
         egui::SidePanel::left("left").resizable(false).exact_width(330.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(6.0);
-            let glow = self.glow_amount(ctx);
+            let glow = fade(ctx, &mut self.env_glow);
+            let live_glow = fade(ctx, &mut self.live_glow);
             if self.envs.len() > 1 {
                 let mut chosen: Option<String> = None;
                 ui.horizontal(|ui| {
@@ -750,8 +874,17 @@ impl eframe::App for App {
                     (Ok(p), info, err) => {
                         if let Some(i) = info {
                             let (n, l) = (i.name.clone().unwrap_or("Unknown".into()), i.level.map(|x| x.to_string()).unwrap_or("?".into()));
-                            ui.label(RichText::new(n).size(22.0).strong());
-                            ui.label(RichText::new(format!("Level {l}")).size(16.0).color(pal.accent));
+                            let bg_slot = ui.painter().add(egui::Shape::Noop);
+                            let block = ui.scope(|ui| {
+                                ui.label(RichText::new(n).size(22.0).strong());
+                                ui.label(RichText::new(format!("Level {l}")).size(16.0).color(pal.accent));
+                            });
+                            if live_glow > 0.0 {
+                                let r = egui::Rect::from_min_max(block.response.rect.min, egui::pos2(ui.max_rect().right(), block.response.rect.max.y)).expand2(Vec2::new(3.0, 3.0));
+                                let bg = ui.visuals().panel_fill;
+                                ui.painter().set(bg_slot, egui::Shape::rect_filled(r, 5.0, mix(bg, ENV_GLOW, 0.25 * live_glow)));
+                                glow_ring(ui.painter(), r, live_glow, bg, 5.0, 2);
+                            }
                             if i.name.is_none() || i.level.is_none() {
                                 ui.weak("Name/level not found automatically - Settings > Probe.");
                             } else {
@@ -855,6 +988,7 @@ impl eframe::App for App {
         let mut attach: Option<String> = None;
         let mut rename: Option<String> = None;
         let (multi_env, env_now) = (self.envs.len() > 1, self.env.clone());
+        let grid_glow = fade(ctx, &mut self.grid_glow);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SNAPSHOTS").strong().color(pal.accent));
@@ -905,6 +1039,7 @@ impl eframe::App for App {
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| ui.weak("No snapshots yet. Name your current character on the left and press Save."));
             }
+            let cards_area = ui.available_rect_before_wrap();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // Cards have a fixed width; work out how many fit per row and lay them out row by row
                 // (egui's wrapped layout does not wrap nested frames, so everything ended up in one row).
@@ -975,14 +1110,28 @@ impl eframe::App for App {
                     });
                 }
             });
+            if grid_glow > 0.0 {
+                glow_ring(ui.painter(), cards_area, grid_glow, ui.visuals().panel_fill, 6.0, 3);
+            }
         });
         if let Some((n, alt)) = load {
-            let others: Vec<String> = self.envs.iter().filter(|e| **e != self.env).cloned().collect();
+            let others: Vec<String> = self
+                .envs
+                .iter()
+                .filter(|e| **e != self.env)
+                .cloned()
+                .collect();
             if !alt || others.is_empty() {
-                self.pending = Some(Pending::Load { name: n, into: self.env.clone() });
+                self.pending = Some(Pending::Load {
+                    name: n,
+                    into: self.env.clone(),
+                });
             } else if others.len() == 1 {
                 // Only two environments: the other one is the only sensible target.
-                self.pending = Some(Pending::Load { name: n, into: others[0].clone() });
+                self.pending = Some(Pending::Load {
+                    name: n,
+                    into: others[0].clone(),
+                });
             } else {
                 self.pick_env_for = Some(n);
             }
@@ -1000,26 +1149,35 @@ impl eframe::App for App {
             self.attach_for = None;
         }
         if let Some(n) = rename {
-            self.rename_for = Some(RenameDlg { old: n.clone(), new: n, err: None, focus: true });
+            self.rename_for = Some(RenameDlg {
+                old: n.clone(),
+                new: n,
+                err: None,
+                focus: true,
+            });
         }
 
         // ── alt+click with three or more environments: which one?
         let mut picked: Option<(String, String)> = None;
         let mut cancel_pick = false;
         if let Some(name) = &self.pick_env_for {
-            egui::Window::new("Load into which environment?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(format!("Load '{name}' into:"));
-                ui.horizontal(|ui| {
-                    for e in self.envs.iter().filter(|e| **e != self.env) {
-                        if ui.button(env_label(e)).clicked() {
-                            picked = Some((name.clone(), e.clone()));
+            egui::Window::new("Load into which environment?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!("Load '{name}' into:"));
+                    ui.horizontal(|ui| {
+                        for e in self.envs.iter().filter(|e| **e != self.env) {
+                            if ui.button(env_label(e)).clicked() {
+                                picked = Some((name.clone(), e.clone()));
+                            }
                         }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel_pick = true;
-                    }
+                        if ui.button("Cancel").clicked() {
+                            cancel_pick = true;
+                        }
+                    });
                 });
-            });
         }
         if let Some((name, into)) = picked {
             self.pick_env_for = None;
@@ -1053,22 +1211,29 @@ impl eframe::App for App {
                     self.metas.iter().filter(|m| m.name.starts_with("_auto-") && m.env() == self.env).count()
                 ),
             };
-            egui::Window::new("Confirm").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(text);
-                ui.horizontal(|ui| {
-                    let yes = if destructive {
-                        egui::Button::new(RichText::new("Yes").strong().color(Color32::WHITE)).fill(pal.delete_fill)
-                    } else {
-                        egui::Button::new("Yes")
-                    };
-                    if ui.add(yes).clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        decision = Some(false);
-                    }
+            egui::Window::new("Confirm")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(text);
+                    ui.horizontal(|ui| {
+                        let fill = if destructive {
+                            pal.delete_fill
+                        } else {
+                            pal.accent
+                        };
+                        let yes =
+                            egui::Button::new(RichText::new("Yes").strong().color(Color32::WHITE))
+                                .fill(fill);
+                        if ui.add(yes).clicked() {
+                            decision = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            decision = Some(false);
+                        }
+                    });
                 });
-            });
         }
         match decision {
             Some(true) => self.do_pending(ctx),
@@ -1080,33 +1245,47 @@ impl eframe::App for App {
         let mut close_rename = false;
         let mut apply_rename: Option<(String, String)> = None;
         if let Some(dlg) = &mut self.rename_for {
-            egui::Window::new(format!("Rename '{}'", dlg.old)).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label("New name:");
-                let resp = ui.add(egui::TextEdit::singleline(&mut dlg.new).desired_width(320.0));
-                if dlg.focus {
-                    resp.request_focus();
-                    dlg.focus = false;
-                }
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if let Some(e) = &dlg.err {
-                    ui.colored_label(pal.err, e);
-                }
-                ui.horizontal(|ui| {
-                    let changed = dlg.new.trim() != dlg.old && !dlg.new.trim().is_empty();
-                    if ui.add_enabled(changed, egui::Button::new("Rename")).clicked() || (enter && changed) {
-                        apply_rename = Some((dlg.old.clone(), dlg.new.trim().to_string()));
+            egui::Window::new(format!("Rename '{}'", dlg.old))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("New name:");
+                    let resp =
+                        ui.add(egui::TextEdit::singleline(&mut dlg.new).desired_width(320.0));
+                    if dlg.focus {
+                        resp.request_focus();
+                        dlg.focus = false;
                     }
-                    if ui.button("Cancel").clicked() {
-                        close_rename = true;
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(e) = &dlg.err {
+                        ui.colored_label(pal.err, e);
                     }
+                    ui.horizontal(|ui| {
+                        let changed = dlg.new.trim() != dlg.old && !dlg.new.trim().is_empty();
+                        if ui
+                            .add_enabled(changed, egui::Button::new("Rename"))
+                            .clicked()
+                            || (enter && changed)
+                        {
+                            apply_rename = Some((dlg.old.clone(), dlg.new.trim().to_string()));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close_rename = true;
+                        }
+                    });
                 });
-            });
         }
         if let Some((old, new)) = apply_rename {
             match rename_snapshot(&self.vault, &old, &new) {
                 Ok(()) => {
                     // The folder (and so every image URI inside it) changed; drop the cached textures of the old one.
-                    if let Some(s) = self.metas.iter().find(|m| m.name == old).and_then(|m| m.screenshot.clone()) {
+                    if let Some(s) = self
+                        .metas
+                        .iter()
+                        .find(|m| m.name == old)
+                        .and_then(|m| m.screenshot.clone())
+                    {
                         ctx.forget_image(&img_uri(&self.vault.join(&old).join(s)));
                     }
                     ctx.forget_image(&img_uri(&self.vault.join(&old).join("thumb.jpg")));
@@ -1130,26 +1309,31 @@ impl eframe::App for App {
         let mut apply_attach: Option<(String, PathBuf)> = None;
         let mut newest: Option<String> = None;
         if let Some((name, path)) = &mut self.attach_for {
-            egui::Window::new(format!("Screenshot for '{name}'")).collapsible(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label("Path to an image (png/jpg/bmp/webp):");
-                ui.add(egui::TextEdit::singleline(path).desired_width(420.0));
-                ui.horizontal(|ui| {
-                    if ui.button("Use newest Steam screenshot (7 days)").clicked() {
-                        newest = Some(name.clone());
-                    }
+            egui::Window::new(format!("Screenshot for '{name}'"))
+                .collapsible(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("Path to an image (png/jpg/bmp/webp):");
+                    ui.add(egui::TextEdit::singleline(path).desired_width(420.0));
+                    ui.horizontal(|ui| {
+                        if ui.button("Use newest Steam screenshot (7 days)").clicked() {
+                            newest = Some(name.clone());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Attach").clicked() {
+                            apply_attach = Some((name.clone(), PathBuf::from(path.trim())));
+                        }
+                        if ui.button("Close").clicked() {
+                            close_attach = true;
+                        }
+                    });
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Attach").clicked() {
-                        apply_attach = Some((name.clone(), PathBuf::from(path.trim())));
-                    }
-                    if ui.button("Close").clicked() {
-                        close_attach = true;
-                    }
-                });
-            });
         }
         if let Some(name) = newest {
-            let found = self.live_path().and_then(|l| newest_screenshot(&l, &self.cfg, 24 * 7));
+            let found = self
+                .live_path()
+                .and_then(|l| newest_screenshot(&l, &self.cfg, 24 * 7));
             match found {
                 Some(f) => apply_attach = Some((name, f)),
                 None => self.say("No screenshot from the last 7 days found.", true),
@@ -1279,7 +1463,7 @@ impl eframe::App for App {
                     }
                 }
             });
-if new_theme != self.theme {
+            if new_theme != self.theme {
                 self.theme = new_theme;
                 save_theme_pref(new_theme);
             }
@@ -1287,7 +1471,14 @@ if new_theme != self.theme {
                 // Like the theme, applies immediately (no Apply needed). refresh() builds or drops the thumbnails.
                 self.cfg.screenshots = Some(new_shots);
                 match update_config(|c| c.screenshots = Some(new_shots)) {
-                    Ok(()) => self.say(if new_shots { "Screenshots enabled." } else { "Screenshots disabled." }, false),
+                    Ok(()) => self.say(
+                        if new_shots {
+                            "Screenshots enabled."
+                        } else {
+                            "Screenshots disabled."
+                        },
+                        false,
+                    ),
                     Err(e) => self.say(e, true),
                 }
                 self.refresh();
@@ -1334,7 +1525,9 @@ fn claim_instance() -> Instance {
                 let _ = s.set_read_timeout(Some(timeout));
                 let _ = s.set_write_timeout(Some(timeout));
                 let mut buf = [0u8; 8];
-                if s.write_all(SHOW_MSG).is_ok() && s.read(&mut buf).map_or(false, |n| &buf[..n] == SHOW_ACK) {
+                if s.write_all(SHOW_MSG).is_ok()
+                    && s.read(&mut buf).map_or(false, |n| &buf[..n] == SHOW_ACK)
+                {
                     return Instance::Existing;
                 }
             }
@@ -1370,9 +1563,15 @@ fn start_instance_listener(listener: TcpListener, ctx: egui::Context) {
 /// App/window icon (a sand-gold "S" in the style of the Dune film title lettering); the same artwork is
 /// embedded into the .exe by build.rs from assets/icon.ico.
 fn load_window_icon() -> Option<egui::IconData> {
-    let img = image::load_from_memory(include_bytes!("../../assets/icon.png")).ok()?.into_rgba8();
+    let img = image::load_from_memory(include_bytes!("../../assets/icon.png"))
+        .ok()?
+        .into_rgba8();
     let (width, height) = img.dimensions();
-    Some(egui::IconData { rgba: img.into_raw(), width, height })
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
 }
 
 fn main() -> eframe::Result<()> {
@@ -1410,7 +1609,10 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let app = App::new();
             // Start in the right theme on the very first frame (avoids a dark flash when Light is chosen).
-            cc.egui_ctx.set_visuals(visuals_for(wants_dark(app.theme, cc.integration_info.system_theme)));
+            cc.egui_ctx.set_visuals(visuals_for(wants_dark(
+                app.theme,
+                cc.integration_info.system_theme,
+            )));
             app.start_watcher(cc.egui_ctx.clone());
             if let Some(l) = listener {
                 start_instance_listener(l, cc.egui_ctx.clone());
